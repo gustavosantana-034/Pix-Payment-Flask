@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 
 from db_models.payment import Payment
 from flask import Flask, jsonify, render_template, request, send_file
+from flask_socketio import SocketIO
 from payments.pix import Pix
 from repository.database import db
 
@@ -11,6 +12,7 @@ app.config["SECRET_KEY"] = "your_secret-key"
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///database.db"
 
 db.init_app(app)
+socketio = SocketIO(app)  # eu que irei iniciar agora o app
 
 
 @app.shell_context_processor
@@ -56,16 +58,49 @@ def get_image(file_name):
 
 @app.route("/payments/pix/confirmation", methods=["POST"])
 def create_payment_pix_confirmation():
+    data = request.get_json()
+    # precisamos recuperar o value
+
+    # validações
+    if not data or "bank_payment_id" not in data or "value" not in data:
+        return jsonify({"message": "Invalid payment data"}), 400
+
+    # Espero que a notificação não utilize o meu id, mas o dela
+    payment = Payment.query.filter_by(
+        bank_payment_id=data.get("bank_payment_id")
+    ).first()
+
+    if not payment or payment.paid:
+        return jsonify({"message": "Payment not found"}), 404
+
+    if data.get("value") != payment.value:
+        return jsonify({"message": "Invalid payment data"}), 400
+
+    payment.paid = True
+    db.session.commit()
+    # Emitir uma notificação para todos os clientes conectados!
+    socketio.emit(f"payment-confirmed-{payment.id}")
     return jsonify({"message": "The payment has been confirmed"})
 
 
 @app.route("/payments/pix/<int:payment_id>", methods=["GET"])
 def payment_pix_page(payment_id):
     # requisição para rota que sempre irá retornar esse template fixo
-    payment = Payment.query.get(payment_id)
+    payment = db.session.get(Payment, payment_id)
+
+    if not payment:
+        return render_template("404.html")
 
     # através do id desse banco que formos mandar teremos informações como, o id de transação
     # e o valor da compra
+
+    # usando o template para mandarmos arquivos mais complexos
+
+    # Caso o nosso pagamento for pago, o template de pagamento confirmando será renderizado
+    if payment.paid:
+        return render_template(
+            "confirmed_payment.html", payment_id=payment.id, value=payment.value
+        )
 
     return render_template(
         "payment.html",
@@ -76,5 +111,16 @@ def payment_pix_page(payment_id):
     )
 
 
+# Sessões web-sockets (rotas)
+@socketio.on("connect")  # Nome do evento que vou esperar
+def handle_connect():
+    print("Client connected to the server.")
+
+
+@socketio.on("disconnect")
+def handle_disconnect():
+    print("Client has been disconnected from the server.")
+
+
 if __name__ == "__main__":
-    app.run(debug=True)
+    socketio.run(app, debug=True)  # encapsular o app run e realizar todas as funções
